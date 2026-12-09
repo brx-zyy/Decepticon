@@ -380,8 +380,10 @@ def test_vc6_live_bhce_default_admin_credentials_on_fresh_install():
         "DECEPTICON_STACK_NAME": "vc6-proof",
         "BHCE_PORT": port,
         "BHCE_TAG": "sha-1a7b3df18a836051643ea3dcb777d20abdb469de",
-        "BHCE_DEFAULT_ADMIN_USERNAME": username,
-        "BHCE_DEFAULT_ADMIN_PASSWORD": password,
+        # Empty values deliberately exercise Compose's ${VAR:-fallback}
+        # path instead of injecting the expected credentials into the test.
+        "BHCE_DEFAULT_ADMIN_USERNAME": "",
+        "BHCE_DEFAULT_ADMIN_PASSWORD": "",
         "BHCE_DEFAULT_ADMIN_EMAIL": "admin@decepticon.local",
         "BHCE_RECREATE_DEFAULT_ADMIN": "false",
         "BHCE_JWT_SIGNING_KEY": signing_key,
