@@ -1,0 +1,107 @@
+"""Safe regression/reproduction checks for the Decepticon top-four audit candidates.
+
+The SSRF test only targets a loopback HTTP server created by this test process.
+The remaining tests inspect Compose/Dockerfile configuration; they do not attempt
+host escape, credential theft, or interaction with external services.
+"""
+import asyncio
+import json
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_vc1_web_get_contents_fetches_loopback_and_follows_redirect(monkeypatch):
+    """Exercise the actual decorated tool against a local-only redirect chain."""
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+
+    marker = "DECEPTICON_LOCAL_SSRF_PROOF_7f31"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", "/internal-marker")
+                self.end_headers()
+                return
+            if self.path == "/internal-marker":
+                body = marker.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_error(404)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        import sys
+        sys.path.insert(0, str(ROOT / "packages" / "decepticon"))
+        from decepticon.tools.web.web_research import web_get_contents
+
+        url = f"http://127.0.0.1:{server.server_port}/start"
+        result = asyncio.run(
+            web_get_contents.ainvoke({"urls_json": json.dumps([url])})
+        )
+        assert marker in result, result
+        assert '"status": 200' in result, result
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def _compose():
+    return yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+
+
+def test_vc3_cli_root_and_writable_docker_socket_configuration():
+    compose = _compose()
+    cli = compose["services"]["cli"]
+    dockerfile = (ROOT / "containers" / "cli.Dockerfile").read_text()
+    mounts = cli.get("volumes", [])
+    assert any(
+        mount.startswith("/var/run/docker.sock:/var/run/docker.sock")
+        and not mount.endswith(":ro")
+        for mount in mounts
+    ), mounts
+    assert "USER root" in dockerfile
+    # This proves the configuration, not a sandbox escape or a violation of
+    # the operator-owned host trust boundary.
+    assert "operator" in dockerfile.lower()
+
+
+def test_vc4_openshell_gateway_is_opt_in_and_has_host_socket_access():
+    compose = _compose()
+    gateway = compose["services"]["openshell-gateway"]
+    assert gateway.get("network_mode") == "host"
+    assert "openshell" in gateway.get("profiles", [])
+    assert gateway.get("user", "${OPENSHELL_GATEWAY_USER:-0}") == "${OPENSHELL_GATEWAY_USER:-0}"
+    assert any("OPENSHELL_COMPUTE_SOCK" in v for v in gateway.get("volumes", []))
+    # This proves an opt-in deployment configuration, not a sandbox-to-host
+    # exploit path.
+
+
+def test_vc6_bhce_defaults_are_local_and_service_is_opt_in():
+    compose = _compose()
+    bhce = compose["services"]["bhce"]
+    assert "ad" in bhce.get("profiles", [])
+    assert any(
+        str(port).startswith("127.0.0.1:")
+        for port in bhce.get("ports", [])
+    )
+    env = bhce.get("environment", {})
+    assert env.get("bhe_recreate_default_admin") == "${BHCE_RECREATE_DEFAULT_ADMIN:-false}"
+    assert "BHCE_DEFAULT_ADMIN_PASSWORD" in env.get("bhe_default_admin_password", "")
+    assert "BHCE_JWT_SIGNING_KEY" in env.get("bhe_crypto_jwt_signing_key", "")
