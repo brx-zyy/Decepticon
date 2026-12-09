@@ -487,15 +487,27 @@ def test_vc6_live_bhce_default_admin_credentials_on_fresh_install():
         peer = subprocess.run(
             [
                 "docker", "run", "--rm", "--network", network_name,
-                "curlimages/curl:8.12.1", "-fsS",
-                "http://bhce:8080/api/v2/spec",
+                "python:3.13-slim", "python", "-c",
+                "import json,urllib.request; "
+                "u='http://bhce:8080'; "
+                "r=urllib.request.urlopen(u+'/api/v2/spec',timeout=15); "
+                "assert r.status==200; "
+                "print('VC6_COMPOSE_PEER_REACHABILITY=SUCCESS',flush=True); "
+                "b=json.dumps({'login_method':'secret','username':'admin',"
+                "'secret':'DecepticonBhceLocal2026!'}).encode(); "
+                "q=urllib.request.Request(u+'/api/v2/login',data=b,"
+                "headers={'Content-Type':'application/json'},method='POST'); "
+                "d=json.load(urllib.request.urlopen(q,timeout=15)); "
+                "assert d.get('data',{}).get('session_token'); "
+                "print('VC6_COMPOSE_PEER_DEFAULT_LOGIN=SUCCESS',flush=True)",
             ],
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=120,
         )
         assert peer.returncode == 0, (
             f"Compose-network peer could not reach BHCE: {peer.stdout}\\n{peer.stderr}"
         )
-        print("VC6_COMPOSE_PEER_REACHABILITY=SUCCESS", flush=True)
+        assert "VC6_COMPOSE_PEER_DEFAULT_LOGIN=SUCCESS" in peer.stdout, peer.stdout
+        print(peer.stdout, flush=True)
 
         print(
             "VC6_FRESH_INSTALL_DEFAULT_ADMIN_LOGIN=SUCCESS "
