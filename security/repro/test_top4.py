@@ -342,6 +342,9 @@ with SandboxClient('host.docker.internal:8080', timeout=30) as client:
             )
         assert 'UNAUTHENTICATED_SANDBOX_CREATED=' in peer.stdout, peer.stdout
         assert 'UNAUTHENTICATED_SANDBOX_EXEC=VC4_SANDBOX_EXEC_PROOF' in peer.stdout, peer.stdout
+        # Surface the independently executed peer's proof markers in the
+        # Actions log instead of keeping them only in subprocess capture.
+        print(peer.stdout, flush=True)
     finally:
         subprocess.run(
             compose + ["down", "--remove-orphans", "-v"],
