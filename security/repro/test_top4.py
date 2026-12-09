@@ -350,3 +350,113 @@ with SandboxClient('host.docker.internal:8080', timeout=30) as client:
             compose + ["down", "--remove-orphans", "-v"],
             cwd=ROOT, env=env, check=False, timeout=180,
         )
+
+def test_vc6_live_bhce_default_admin_credentials_on_fresh_install():
+    """Verify the Compose-supplied admin credential against a fresh BHCE install.
+
+    Uses the pinned BHCE image, disposable project-scoped volumes/databases,
+    a valid throwaway JWT signing key, and a loopback-only published port.
+    It only performs the documented login request; it does not access or
+    modify graph data. All containers and volumes are removed afterwards.
+    """
+    import base64
+    import json
+    import subprocess
+    import time
+    import urllib.error
+    import urllib.request
+
+    project = "decepticon-vc6-default-admin-proof"
+    port = "18081"
+    username = "admin"
+    password = "DecepticonBhceLocal2026!"
+    # BloodHound expects the JWT signing key as standard Base64. Supply a
+    # deterministic disposable 256-bit value so the test isolates the
+    # configured admin credential rather than the repository's invalid
+    # local-only placeholder.
+    signing_key = base64.b64encode(bytes(range(32))).decode()
+    env = os.environ.copy()
+    env.update({
+        "DECEPTICON_STACK_NAME": "vc6-proof",
+        "BHCE_PORT": port,
+        "BHCE_TAG": "sha-1a7b3df18a836051643ea3dcb777d20abdb469de",
+        "BHCE_DEFAULT_ADMIN_USERNAME": username,
+        "BHCE_DEFAULT_ADMIN_PASSWORD": password,
+        "BHCE_DEFAULT_ADMIN_EMAIL": "admin@decepticon.local",
+        "BHCE_RECREATE_DEFAULT_ADMIN": "false",
+        "BHCE_JWT_SIGNING_KEY": signing_key,
+        "POSTGRES_PASSWORD": "vc6-disposable-postgres",
+        "BHCE_POSTGRES_PASSWORD": "vc6-disposable-bhce-postgres",
+        "BHCE_NEO4J_PASSWORD": "vc6-disposable-neo4j",
+    })
+    compose = ["docker", "compose", "-p", project, "--profile", "ad"]
+    services = ["postgres", "bhce-postgres-init", "bhce-neo4j", "bhce"]
+    try:
+        subprocess.run(
+            compose + ["up", "-d", "--wait", "--wait-timeout", "900"] + services,
+            cwd=ROOT, env=env, check=True, timeout=1000,
+        )
+
+        base_url = f"http://127.0.0.1:{port}"
+        ready = False
+        last_error = None
+        for _ in range(180):
+            try:
+                request = urllib.request.Request(
+                    base_url + "/api/v2/spec",
+                    headers={"Accept": "application/json"},
+                )
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    if response.status == 200:
+                        ready = True
+                        break
+            except (OSError, urllib.error.URLError) as exc:
+                last_error = exc
+            time.sleep(3)
+        if not ready:
+            logs = subprocess.run(
+                compose + ["logs", "--no-color", "bhce"],
+                cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+            ).stdout
+            raise AssertionError(
+                f"BHCE API did not become ready: {last_error}\n{logs[-12000:]}"
+            )
+
+        body = json.dumps({
+            "login_method": "secret",
+            "username": username,
+            "secret": password,
+        }).encode()
+        request = urllib.request.Request(
+            base_url + "/api/v2/login",
+            data=body,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                status = response.status
+                payload = json.loads(response.read().decode())
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            payload = exc.read().decode(errors="replace")
+        assert status == 200, (
+            f"Compose-default admin login did not authenticate: "
+            f"HTTP {status}; response={payload!r}"
+        )
+        data = payload.get("data", {})
+        assert data.get("session_token"), (
+            f"Login returned HTTP 200 but no session token: {payload!r}"
+        )
+        assert data.get("user_id"), f"Login response missing user_id: {payload!r}"
+        print(
+            "VC6_FRESH_INSTALL_DEFAULT_ADMIN_LOGIN=SUCCESS "
+            f"username={username} user_id={data['user_id']}",
+            flush=True,
+        )
+    finally:
+        subprocess.run(
+            compose + ["down", "--remove-orphans", "-v"],
+            cwd=ROOT, env=env, check=False, timeout=240,
+        )
+
