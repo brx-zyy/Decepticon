@@ -206,3 +206,64 @@ def test_vc1_reads_synthetic_secret_from_private_internal_service(monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_vc4_live_gateway_allows_unauthenticated_workspace_mutation():
+    """Exercise the real OpenShell gateway with no user credentials.
+
+    Starts only the opt-in gateway services against the ephemeral GitHub
+    runner's Docker daemon, creates a disposable workspace over plaintext
+    gRPC with no bearer token or client certificate, then deletes it.
+    No host paths are mounted into a sandbox and no external target is used.
+    """
+    import subprocess
+    import tempfile
+    import time
+    import urllib.error
+    import urllib.request
+    import uuid
+
+    from openshell import SandboxClient
+
+    project = "decepticon-vc4-live-proof"
+    data_dir = tempfile.mkdtemp(prefix="decepticon-openshell-")
+    env = os.environ.copy()
+    env.update({
+        "OPENSHELL_DATA_DIR": data_dir,
+        "OPENSHELL_COMPUTE_SOCK": "/var/run/docker.sock",
+        "OPENSHELL_GATEWAY_USER": "0",
+        "OPENSHELL_GATEWAY_USERNS": "host",
+    })
+    compose = ["docker", "compose", "-p", project, "--profile", "openshell"]
+    subprocess.run(
+        compose + ["up", "-d", "openshell-gateway"],
+        cwd=ROOT, env=env, check=True, timeout=300,
+    )
+    try:
+        ready = False
+        last_error = None
+        for _ in range(90):
+            try:
+                with urllib.request.urlopen(
+                    "http://127.0.0.1:8081/readyz", timeout=2
+                ) as response:
+                    body = response.read().decode()
+                    if response.status == 200 and "healthy" in body.lower():
+                        ready = True
+                        break
+            except (OSError, urllib.error.URLError) as exc:
+                last_error = exc
+            time.sleep(2)
+        assert ready, f"OpenShell gateway did not become ready: {last_error}"
+
+        # No TLS, bearer_token, OIDC, or client certificate is supplied.
+        with SandboxClient("127.0.0.1:8080", timeout=10) as client:
+            workspace_name = "vc4-proof-" + uuid.uuid4().hex[:10]
+            created = client.workspaces().create(workspace_name)
+            assert created.name == workspace_name
+            client.workspaces().delete(workspace_name)
+    finally:
+        subprocess.run(
+            compose + ["down", "--remove-orphans", "-v"],
+            cwd=ROOT, env=env, check=False, timeout=180,
+        )
