@@ -29,6 +29,8 @@ jobs:
           python-version: "3.13"
       - name: Install the locked Decepticon workspace and dev dependencies
         run: uv sync --dev --locked
+      - name: Install OpenShell SDK for live gateway reproduction
+        run: uv pip install --python .venv/bin/python openshell==0.1.11
       - name: Add isolated RFC1918 address to runner loopback
         run: sudo ip address add 10.203.0.2/32 dev lo
       - name: Run loopback and RFC1918 SSRF reproductions plus configuration checks
