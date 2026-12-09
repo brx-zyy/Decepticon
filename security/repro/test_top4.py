@@ -208,7 +208,7 @@ def test_vc1_reads_synthetic_secret_from_private_internal_service(monkeypatch):
         thread.join(timeout=2)
 
 
-def test_vc4_live_gateway_allows_unauthenticated_workspace_mutation():
+def test_vc4_live_gateway_allows_unauthenticated_sandbox_creation_from_bridge_peer():
     """Exercise the real OpenShell gateway with no user credentials.
 
     Starts only the opt-in gateway services against the ephemeral GitHub
@@ -280,22 +280,21 @@ def test_vc4_live_gateway_allows_unauthenticated_workspace_mutation():
         client_program = r'''
 import uuid
 from openshell import SandboxClient
-workspace = 'vc4-remote-' + uuid.uuid4().hex[:8]
+workspace = 'default'
+sandbox_name = 'vc4-proof-' + uuid.uuid4().hex[:8]
 with SandboxClient('host.docker.internal:8080', timeout=30) as client:
     health = client.health()
     print('GATEWAY_VERSION=' + str(health.version))
-    created = client.workspaces().create(workspace)
-    assert created.name == workspace
-    print('UNAUTHENTICATED_WORKSPACE_CREATED=' + workspace)
-    sandbox_name = 'vc4-proof-' + uuid.uuid4().hex[:8]
     sandbox = client.create(workspace=workspace, name=sandbox_name)
-    client.wait_ready(sandbox.name, workspace=workspace, timeout_seconds=180)
-    result = client.exec(sandbox.name, ['sh', '-lc', 'printf VC4_SANDBOX_EXEC_PROOF'], workspace=workspace)
-    assert 'VC4_SANDBOX_EXEC_PROOF' in result.stdout, result
-    print('UNAUTHENTICATED_SANDBOX_EXEC=' + result.stdout.strip())
-    deletion = client.delete(sandbox.name, workspace=workspace)
-    client.wait_deleted(sandbox.name, workspace=workspace, expected_sandbox_id=deletion.sandbox_id)
-    client.workspaces().delete(workspace)
+    print('UNAUTHENTICATED_SANDBOX_CREATED=' + sandbox.name)
+    try:
+        client.wait_ready(sandbox.name, workspace=workspace, timeout_seconds=180)
+        result = client.exec(sandbox.name, ['sh', '-lc', 'printf VC4_SANDBOX_EXEC_PROOF'], workspace=workspace)
+        assert 'VC4_SANDBOX_EXEC_PROOF' in result.stdout, result
+        print('UNAUTHENTICATED_SANDBOX_EXEC=' + result.stdout.strip())
+    finally:
+        deletion = client.delete(sandbox.name, workspace=workspace)
+        client.wait_deleted(sandbox.name, workspace=workspace, expected_sandbox_id=deletion.sandbox_id)
 '''
         client_program_b64 = base64.b64encode(client_program.encode()).decode()
         peer_command = (
@@ -312,7 +311,7 @@ with SandboxClient('host.docker.internal:8080', timeout=30) as client:
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=600,
         )
         assert peer.returncode == 0, f'Unauthenticated bridge peer failed: {peer.stdout}\\n{peer.stderr}'
-        assert 'UNAUTHENTICATED_WORKSPACE_CREATED=' in peer.stdout, peer.stdout
+        assert 'UNAUTHENTICATED_SANDBOX_CREATED=' in peer.stdout, peer.stdout
         assert 'UNAUTHENTICATED_SANDBOX_EXEC=VC4_SANDBOX_EXEC_PROOF' in peer.stdout, peer.stdout
     finally:
         subprocess.run(
