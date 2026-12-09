@@ -254,7 +254,19 @@ def test_vc4_live_gateway_allows_unauthenticated_workspace_mutation():
             except (OSError, urllib.error.URLError) as exc:
                 last_error = exc
             time.sleep(2)
-        assert ready, f"OpenShell gateway did not become ready: {last_error}"
+        if not ready:
+            diagnostics = subprocess.run(
+                compose + ["logs", "--no-color", "openshell-gateway"],
+                cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+            ).stdout
+            state = subprocess.run(
+                compose + ["ps", "-a", "openshell-gateway"],
+                cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+            ).stdout
+            raise AssertionError(
+                f"OpenShell gateway did not become ready: {last_error}\\n"
+                f"container state:\\n{state}\\ngateway logs:\\n{diagnostics}"
+            )
 
         # No TLS, bearer_token, OIDC, or client certificate is supplied.
         with SandboxClient("127.0.0.1:8080", timeout=10) as client:
