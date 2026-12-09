@@ -451,6 +451,52 @@ def test_vc6_live_bhce_default_admin_credentials_on_fresh_install():
             f"Login returned HTTP 200 but no session token: {payload!r}"
         )
         assert data.get("user_id"), f"Login response missing user_id: {payload!r}"
+        token = data["session_token"]
+        def api_get(path):
+            req = urllib.request.Request(
+                base_url + path,
+                headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=15) as response:
+                raw = response.read().decode()
+                return response.status, json.loads(raw) if raw else {}
+
+        self_status, self_payload = api_get("/api/v2/self")
+        assert self_status == 200, f"/self returned HTTP {self_status}"
+        self_data = self_payload.get("data", self_payload)
+        print(
+            "VC6_SELF_ENDPOINT=SUCCESS "
+            f"keys={sorted(self_data.keys())} "
+            f"roles={self_data.get('roles', self_data.get('Roles', 'not-present'))}",
+            flush=True,
+        )
+        try:
+            users_status, users_payload = api_get("/api/v2/bloodhound-users")
+        except urllib.error.HTTPError as exc:
+            users_status = exc.code
+            users_payload = exc.read().decode(errors="replace")
+        print(
+            f"VC6_USER_ADMIN_ENDPOINT_HTTP={users_status} "
+            f"body_preview={str(users_payload)[:500]}",
+            flush=True,
+        )
+
+        # A separate peer container on the Compose network checks service-DNS
+        # reachability, independent of the host's loopback-only published port.
+        network_name = project + "_decepticon-net"
+        peer = subprocess.run(
+            [
+                "docker", "run", "--rm", "--network", network_name,
+                "curlimages/curl:8.12.1", "-fsS",
+                "http://bhce:8080/api/v2/spec",
+            ],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=120,
+        )
+        assert peer.returncode == 0, (
+            f"Compose-network peer could not reach BHCE: {peer.stdout}\\n{peer.stderr}"
+        )
+        print("VC6_COMPOSE_PEER_REACHABILITY=SUCCESS", flush=True)
+
         print(
             "VC6_FRESH_INSTALL_DEFAULT_ADMIN_LOGIN=SUCCESS "
             f"username={username} user_id={data['user_id']}",
