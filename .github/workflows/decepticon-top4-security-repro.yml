@@ -29,7 +29,9 @@ jobs:
           python-version: "3.13"
       - name: Install the locked Decepticon workspace and dev dependencies
         run: uv sync --dev --locked
-      - name: Run loopback SSRF reproduction and configuration checks
+      - name: Add isolated RFC1918 address to runner loopback
+        run: sudo ip address add 10.203.0.2/32 dev lo
+      - name: Run loopback and RFC1918 SSRF reproductions plus configuration checks
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           DECEPTICON_SKIP_BOOT: "1"
