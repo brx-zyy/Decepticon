@@ -271,38 +271,44 @@ def test_vc4_live_gateway_allows_unauthenticated_workspace_mutation():
         # Run the unauthenticated client in a separate Docker bridge network
         # namespace. It has no Docker socket or host mounts; its only route to
         # the host is the gateway TCP listener.
-        client_program = r"""
+        import base64
+        client_program = r'''
 import uuid
 from openshell import SandboxClient
-workspace = "vc4-remote-" + uuid.uuid4().hex[:8]
-with SandboxClient("host.docker.internal:8080", timeout=30) as client:
+workspace = 'vc4-remote-' + uuid.uuid4().hex[:8]
+with SandboxClient('host.docker.internal:8080', timeout=30) as client:
     health = client.health()
-    print("GATEWAY_VERSION=" + str(health.version))
+    print('GATEWAY_VERSION=' + str(health.version))
     created = client.workspaces().create(workspace)
     assert created.name == workspace
-    print("UNAUTHENTICATED_WORKSPACE_CREATED=" + workspace)
-    sandbox_name = "vc4-proof-" + uuid.uuid4().hex[:8]
+    print('UNAUTHENTICATED_WORKSPACE_CREATED=' + workspace)
+    sandbox_name = 'vc4-proof-' + uuid.uuid4().hex[:8]
     sandbox = client.create(workspace=workspace, name=sandbox_name)
     client.wait_ready(sandbox.name, workspace=workspace, timeout_seconds=180)
-    result = client.exec(sandbox.name, ["sh", "-lc", "printf VC4_SANDBOX_EXEC_PROOF"], workspace=workspace)
-    assert "VC4_SANDBOX_EXEC_PROOF" in result.stdout, result
-    print("UNAUTHENTICATED_SANDBOX_EXEC=" + result.stdout.strip())
+    result = client.exec(sandbox.name, ['sh', '-lc', 'printf VC4_SANDBOX_EXEC_PROOF'], workspace=workspace)
+    assert 'VC4_SANDBOX_EXEC_PROOF' in result.stdout, result
+    print('UNAUTHENTICATED_SANDBOX_EXEC=' + result.stdout.strip())
     deletion = client.delete(sandbox.name, workspace=workspace)
     client.wait_deleted(sandbox.name, workspace=workspace, expected_sandbox_id=deletion.sandbox_id)
     client.workspaces().delete(workspace)
-"""
-peer = subprocess.run(
-    [
-        "docker", "run", "--rm", "--network", "bridge",
-        "--add-host=host.docker.internal:host-gateway",
-        "python:3.13-slim", "sh", "-lc",
-        "pip install --disable-pip-version-check --quiet openshell==0.1.11 && python -c " + repr(client_program),
-    ],
-    cwd=ROOT, env=env, capture_output=True, text=True, timeout=600,
-)
-assert peer.returncode == 0, f"Unauthenticated bridge peer failed: {peer.stdout}\\n{peer.stderr}"
-assert "UNAUTHENTICATED_WORKSPACE_CREATED=" in peer.stdout, peer.stdout
-assert "UNAUTHENTICATED_SANDBOX_EXEC=VC4_SANDBOX_EXEC_PROOF" in peer.stdout, peer.stdout
+'''
+        client_program_b64 = base64.b64encode(client_program.encode()).decode()
+        peer_command = (
+            'pip install --disable-pip-version-check --quiet openshell==0.1.11 && '
+            + 'python -c "import base64; exec(base64.b64decode(\''
+            + client_program_b64 + '\'))"'
+        )
+        peer = subprocess.run(
+            [
+                'docker', 'run', '--rm', '--network', 'bridge',
+                '--add-host=host.docker.internal:host-gateway',
+                'python:3.13-slim', 'sh', '-lc', peer_command,
+            ],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=600,
+        )
+        assert peer.returncode == 0, f'Unauthenticated bridge peer failed: {peer.stdout}\\n{peer.stderr}'
+        assert 'UNAUTHENTICATED_WORKSPACE_CREATED=' in peer.stdout, peer.stdout
+        assert 'UNAUTHENTICATED_SANDBOX_EXEC=VC4_SANDBOX_EXEC_PROOF' in peer.stdout, peer.stdout
     finally:
         subprocess.run(
             compose + ["down", "--remove-orphans", "-v"],
