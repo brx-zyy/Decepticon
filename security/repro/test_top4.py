@@ -62,6 +62,51 @@ def test_vc1_web_get_contents_fetches_loopback_and_follows_redirect(monkeypatch)
         thread.join(timeout=2)
 
 
+def test_vc1_web_get_contents_fetches_rfc1918_destination(monkeypatch):
+    """Fetch a controlled RFC1918 alias on runner loopback, never a real LAN host."""
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+    monkeypatch.setenv("NO_PROXY", "10.203.0.2")
+    monkeypatch.setenv("no_proxy", "10.203.0.2")
+
+    marker = "DECEPTICON_RFC1918_SSRF_PROOF_2c91"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = marker.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    # The workflow adds 10.203.0.2/32 to lo. This is an isolated address
+    # owned by this ephemeral runner, not a routable or user LAN target.
+    server = ThreadingHTTPServer(("10.203.0.2", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        import sys
+        sys.path.insert(0, str(ROOT / "packages" / "decepticon"))
+        from decepticon.tools.web.web_research import web_get_contents
+
+        url = f"http://10.203.0.2:{server.server_port}/controlled-private-marker"
+        result = asyncio.run(
+            web_get_contents.ainvoke({"urls_json": json.dumps([url])})
+        )
+        assert marker in result, result
+        assert '"status": 200' in result, result
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def _compose():
     return yaml.safe_load((ROOT / "docker-compose.yml").read_text())
 
