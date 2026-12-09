@@ -230,6 +230,13 @@ def test_vc4_live_gateway_allows_unauthenticated_sandbox_creation_from_bridge_pe
     gateway_config = Path(data_dir) / "gateway.toml"
     config_text = (ROOT / "containers/openshell/gateway.docker.toml").read_text()
     config_text = config_text.replace("/var/lib/openshell", data_dir)
+    # The repository's default workload image is its Decepticon-specific GHCR
+    # image. This isolated CI reproduction must not depend on GHCR package
+    # visibility or a pre-authenticated runner, so use a public minimal image.
+    config_text = config_text.replace(
+        'default_image         = "ghcr.io/bittersecurity/decepticon-sandbox:latest"',
+        'default_image         = "alpine:3.20"',
+    )
     gateway_config.write_text(config_text)
     env = os.environ.copy()
     env.update({
@@ -288,7 +295,16 @@ with SandboxClient('host.docker.internal:8080', timeout=30) as client:
     sandbox = client.create(workspace=workspace, name=sandbox_name)
     print('UNAUTHENTICATED_SANDBOX_CREATED=' + sandbox.name)
     try:
-        client.wait_ready(sandbox.name, workspace=workspace, timeout_seconds=180)
+        try:
+            client.wait_ready(sandbox.name, workspace=workspace, timeout_seconds=180)
+        except Exception:
+            # The SDK's wait_ready error omits the gateway's condition details.
+            # Fetch the final object while it still exists so CI records the
+            # actual provisioning failure reason and message.
+            current = client.get(sandbox.name, workspace=workspace)
+            print('SANDBOX_FAILURE_STATUS=' + repr(current.status), flush=True)
+            print('SANDBOX_FAILURE_CONDITIONS=' + repr(current.conditions), flush=True)
+            raise
         result = client.exec(sandbox.name, ['sh', '-lc', 'printf VC4_SANDBOX_EXEC_PROOF'], workspace=workspace)
         assert 'VC4_SANDBOX_EXEC_PROOF' in result.stdout, result
         print('UNAUTHENTICATED_SANDBOX_EXEC=' + result.stdout.strip())
@@ -310,7 +326,20 @@ with SandboxClient('host.docker.internal:8080', timeout=30) as client:
             ],
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=600,
         )
-        assert peer.returncode == 0, f'Unauthenticated bridge peer failed: {peer.stdout}\\n{peer.stderr}'
+        if peer.returncode != 0:
+            gateway_logs = subprocess.run(
+                compose + ["logs", "--no-color", "openshell-gateway"],
+                cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+            ).stdout
+            runtime_containers = subprocess.run(
+                ["docker", "ps", "-a", "--no-trunc"],
+                cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+            ).stdout
+            raise AssertionError(
+                f'Unauthenticated bridge peer failed: {peer.stdout}\\n{peer.stderr}'
+                f'\\nGATEWAY_LOGS:\\n{gateway_logs}'
+                f'\\nDOCKER_CONTAINERS:\\n{runtime_containers}'
+            )
         assert 'UNAUTHENTICATED_SANDBOX_CREATED=' in peer.stdout, peer.stdout
         assert 'UNAUTHENTICATED_SANDBOX_EXEC=VC4_SANDBOX_EXEC_PROOF' in peer.stdout, peer.stdout
     finally:
