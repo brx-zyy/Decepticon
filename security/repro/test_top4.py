@@ -150,3 +150,59 @@ def test_vc6_bhce_defaults_are_local_and_service_is_opt_in():
     assert env.get("bhe_recreate_default_admin") == "${BHCE_RECREATE_DEFAULT_ADMIN:-false}"
     assert "BHCE_DEFAULT_ADMIN_PASSWORD" in env.get("bhe_default_admin_password", "")
     assert "BHCE_JWT_SIGNING_KEY" in env.get("bhe_crypto_jwt_signing_key", "")
+
+
+def test_vc1_reads_synthetic_secret_from_private_internal_service(monkeypatch):
+    """Prove response-body disclosure from a controlled private service.
+
+    This is a synthetic secret served by this test process on an isolated
+    RFC1918 address assigned to the ephemeral GitHub runner. It is not a
+    production credential or a request to an actual cloud/internal service.
+    """
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+    monkeypatch.setenv("NO_PROXY", "10.203.0.2")
+    monkeypatch.setenv("no_proxy", "10.203.0.2")
+
+    synthetic_secret = "DECEPTICON_SYNTHETIC_INTERNAL_SECRET_8a4d"
+
+    class InternalServiceHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/admin/diagnostics":
+                self.send_error(404)
+                return
+            body = json.dumps({
+                "service": "synthetic-internal-admin",
+                "credential": synthetic_secret,
+                "classification": "TEST_FIXTURE_ONLY",
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("10.203.0.2", 0), InternalServiceHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        import sys
+        sys.path.insert(0, str(ROOT / "packages" / "decepticon"))
+        from decepticon.tools.web.web_research import web_get_contents
+
+        url = f"http://10.203.0.2:{server.server_port}/admin/diagnostics"
+        result = asyncio.run(
+            web_get_contents.ainvoke({"urls_json": json.dumps([url])})
+        )
+        assert synthetic_secret in result, result
+        assert "synthetic-internal-admin" in result, result
+        assert "TEST_FIXTURE_ONLY" in result, result
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
