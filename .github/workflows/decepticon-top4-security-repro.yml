@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install isolated test dependencies
-        run: python -m pip install --disable-pip-version-check httpx langchain-core PyYAML pytest
+        run: python -m pip install --disable-pip-version-check httpx langchain-core PyYAML pytest pytest-asyncio
       - name: Run loopback SSRF reproduction and configuration checks
         env:
           PYTHONDONTWRITEBYTECODE: "1"
