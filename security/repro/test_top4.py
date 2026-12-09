@@ -227,9 +227,14 @@ def test_vc4_live_gateway_allows_unauthenticated_workspace_mutation():
 
     project = "decepticon-vc4-live-proof"
     data_dir = tempfile.mkdtemp(prefix="decepticon-openshell-")
+    gateway_config = Path(data_dir) / "gateway.toml"
+    config_text = (ROOT / "containers/openshell/gateway.docker.toml").read_text()
+    config_text = config_text.replace("/var/lib/openshell", data_dir)
+    gateway_config.write_text(config_text)
     env = os.environ.copy()
     env.update({
         "OPENSHELL_DATA_DIR": data_dir,
+        "OPENSHELL_GATEWAY_TOML": str(gateway_config),
         "OPENSHELL_COMPUTE_SOCK": "/var/run/docker.sock",
         "OPENSHELL_GATEWAY_USER": "0",
         "OPENSHELL_GATEWAY_USERNS": "host",
